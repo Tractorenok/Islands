@@ -2,6 +2,7 @@
 # оно шлёт трек сюда, на 127.0.0.1 — наружу ничего не уходит. Окно, тексты песен и анимации — общие с Windows (island.pyw).
 # Запуск: приложение Music Island.app из релиза, или start.command / python3 island_mac.py. Выход: правый клик по островку.
 import importlib.machinery, json, os, sys, threading, time, urllib.request
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # Всё, что нужно island.pyw. Он подгружается во время работы, и сборщик приложения (PyInstaller) сам этих модулей
 # не видит — без явного импорта их нет внутри Music Island.app («No module named 'asyncio'»).
@@ -114,13 +115,19 @@ class MenuBar:
         self.app.menu["Play / Pause"].set_callback(lambda _: player.command("toggle"))
         self.app.menu["Next Track"].set_callback(lambda _: player.command("next"))
         self.app.menu["Show Island"].set_callback(lambda _: self.show_island())
-        self.app.menu["Quit Music Island"].set_callback(lambda _: root.after(0, self.quit))
+        self.app.menu["Quit Music Island"].set_callback(lambda _: self.quit())
         self.app.menu["Now Playing"].set_callback(None)
-        self.app.menu["Now Playing"].set_enabled(False)
         self.app.menu["Now Playing"].title = "No track playing"
-        self.app.timer = rumps.Timer(self.refresh, 1)
+        # Tk and AppKit must be serviced on the same main thread on macOS.
+        # Pump Tk from rumps' main run loop instead of starting Tk in a worker thread.
+        rumps.timer(1 / 60)(self.pump_tk)
 
-    def refresh(self, _):
+    def pump_tk(self, _):
+        try:
+            self.root.update()
+        except tkinter.TclError:
+            rumps.quit_application()
+            return
         title = self.player.title.strip()
         artist = self.player.artist.strip()
         label = f"{artist} — {title}" if artist and title else title or "No track playing"
@@ -132,8 +139,10 @@ class MenuBar:
         self.root.attributes("-topmost", True)
 
     def quit(self):
-        threading.Thread(target=self.root.destroy, daemon=True).start()
-        self.app.quit()
+        try:
+            self.root.destroy()
+        finally:
+            rumps.quit_application()
 
     def run(self):
         self.app.run()
@@ -175,9 +184,19 @@ def main():
         raise SystemExit("Островок уже запущен.")
     threading.Thread(target=server.serve_forever, daemon=True).start()
     ui = island.Island(player)
-    threading.Thread(target=ui.root.mainloop, daemon=True).start()
     MenuBar(player, ui.root).run()
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BaseException:
+        log_path = os.path.expanduser("~/Library/Logs/Music Island.log")
+        try:
+            os.makedirs(os.path.dirname(log_path), exist_ok=True)
+            with open(log_path, "a", encoding="utf-8") as log:
+                log.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
+                traceback.print_exc(file=log)
+        except OSError:
+            pass
+        raise
