@@ -1,0 +1,53 @@
+# Тесты общей логики островка: python test_island.py (на Windows и на Mac)
+import importlib.machinery, os
+importlib.machinery.SourceFileLoader("island", os.path.join(os.path.dirname(os.path.abspath(__file__)), "island.pyw")).load_module()
+from island import patch_with_genius, genius_lines, is_square, line_at, lyric_state, parse_lrc, spread, word_progress
+
+lrc = parse_lrc("[ar: x]\n[00:01.50]раз\n[00:05.00][01:00.00]припев\n[00:08.00]\n")
+assert lrc == [(1.5, "раз"), (5.0, "припев"), (8.0, ""), (60.0, "припев")], lrc
+assert line_at(lrc, 0.5) == "♪"      # вступление
+assert line_at(lrc, 1.5) == "раз"    # ровно на метке
+assert line_at(lrc, 6) == "припев"
+assert line_at(lrc, 9) == "♪"        # пустая строка = проигрыш
+assert line_at(lrc, 61) == "припев"  # одна строка с двумя метками
+assert line_at([], 10) == ""         # нет текста = нет строки
+html = ('<div data-lyrics-container="true"><div data-exclude-from-selection="true"><span>16 Contributors</span></div>'
+        '[Куплет 1]<br/>Строка <i>раз</i><br>Строка &amp; два</div><p>не текст</p>'
+        '<div data-lyrics-container="true">Припев<br/></div>')
+assert genius_lines(html) == ["Строка раз", "Строка & два", "Припев"], genius_lines(html)
+s = spread(["аа", "аааа"], 100)
+assert [round(t, 1) for t, _ in s] == [0.0, 31.7], s  # с самого начала, дальше пропорционально длине
+assert spread(["x"], 0) == []  # без длительности не угадать время
+
+import io
+from PIL import Image
+def png(w, h):
+    b = io.BytesIO(); Image.new("RGB", (w, h)).save(b, "PNG"); return b.getvalue()
+assert is_square(png(300, 300)) and is_square(png(300, 290))  # обложка трека
+assert not is_square(png(336, 188)) and not is_square(png(480, 360))  # превью YouTube
+assert is_square(b"")  # битая картинка не прячет музыку
+assert parse_lrc("[00:01.00]<00:01.00>раз <00:01.50>два") == [(1.0, "раз два")]  # пословные метки убраны
+assert lyric_state(lrc, 6) == (1, "припев", 5.0, 8.0, "припев")  # текущая, её конец и следующая непустая
+assert lyric_state(lrc, 0) == (-1, "♪", 0.0, 1.5, "раз")         # вступление
+wp = word_progress(["аб", "вг"], 0, 10, 0.0)
+assert wp == [0.0, 0.0]
+assert word_progress(["аб", "вг"], 0, 10, 0.5) == [1.0, 0.0]    # первое слово спето, второе ещё нет
+assert word_progress(["аб", "вг"], 0, 10, 5) == [1.0, 1.0]       # строка закончилась раньше следующей
+assert word_progress(["аб", "вг"], 0, 0.4, 0.39)[1] > 0.9         # короткая строка успевает до следующей
+import time
+from island import Player
+pl = Player.__new__(Player)  # без потоков: проверяем только подгонку текста
+pl.lyrics, pl.playing, pl.anchor = [(10.0, "a"), (20.0, "b"), (30.0, "c")], False, (14.0, time.monotonic())
+pl.shift_lyrics()                     # на 14 с жмём «следующая строка — сейчас»
+assert [t for t, _ in pl.lyrics] == [4.0, 14.0, 24.0], pl.lyrics
+pl.shift_lyrics(0.5)
+assert [t for t, _ in pl.lyrics] == [4.5, 14.5, 24.5]
+synced = [(0.2, "Чтобы ты хоть что-то из себя"), (5.0, "Как бы тебе не кажется"), (10.0, "Low Kick на суку фрик мясник"),
+          (14.0, "Засунь все цифры себе"), (18.0, "Ты тупой социализируйся"), (22.0, "")]
+genius = ["Этот dick этот dick", "Dab что это", "Лоу-кик на суку, фрик-мясник", "Засунь все цифры себе", "Этот dick снова"]
+m = patch_with_genius(synced, genius)
+assert [l for _, l in m] == ["Этот dick этот dick", "Dab что это", "Low Kick на суку фрик мясник", "Засунь все цифры себе",
+                             "Этот dick снова", ""], m                       # чужие начало и конец заменены, середина — lrclib
+assert m[0][0] == 0.2 and m[2][0] == 10.0 and m[4][0] == 18.0 and m[-1] == (22.0, "")  # тайминги отрезков сохранены
+assert patch_with_genius(synced, []) == synced and patch_with_genius(synced[2:4], genius) == synced[2:4]
+print("ok")

@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "Music Island bridge",
+  "version": "1.0",
+  "description": "Передаёт трек с Яндекс Музыки и SoundCloud в островок Music Island на этом компьютере.",
+  "host_permissions": ["http://127.0.0.1:47823/*"],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://music.yandex.ru/*", "https://music.yandex.com/*", "https://music.yandex.by/*",
+                  "https://music.yandex.kz/*", "https://soundcloud.com/*"],
+      "js": ["page.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://music.yandex.ru/*", "https://music.yandex.com/*", "https://music.yandex.by/*",
+                  "https://music.yandex.kz/*", "https://soundcloud.com/*"],
+      "js": ["bridge.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": { "id": "music-island@tractorenok", "strict_min_version": "128.0" }
+  }
+}
