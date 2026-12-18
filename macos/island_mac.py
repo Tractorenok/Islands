@@ -1,7 +1,7 @@
 # Островок для macOS. Safari и Chromium-вкладки читаются через локальное управление браузером; Firefox — через расширение.
 # Окно, тексты песен и анимации — общие с Windows (island.pyw).
 # Запуск: приложение Music Island.app из релиза, или start.command / python3 island_mac.py. Выход: правый клик по островку.
-import base64, importlib.machinery, json, os, subprocess, sys, threading, time, urllib.request
+import base64, importlib.machinery, json, os, queue, secrets, subprocess, sys, threading, time, urllib.request
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # Всё, что нужно island.pyw. Он подгружается во время работы, и сборщик приложения (PyInstaller) сам этих модулей
@@ -310,41 +310,46 @@ class SystemNowPlaying:
 
 
 class MenuBar:
-    """Keep the Mac app visible and controllable from the menu bar, like the Windows tray app."""
+    """Run the AppKit menu bar in its own process, isolated from Tk's Cocoa event loop."""
 
-    def __init__(self, player, root):
-        self.player, self.root = player, root
+    def __init__(self):
         self.app = rumps.App("Music Island", title="♫", quit_button=None, menu=[
             "Now Playing", None, "Previous Track", "Play / Pause", "Next Track",
             "Show Island", "Browser setup help", "Quit Music Island",
         ])
-        self.app.menu["Previous Track"].set_callback(lambda _: player.command("prev"))
-        self.app.menu["Play / Pause"].set_callback(lambda _: player.command("toggle"))
-        self.app.menu["Next Track"].set_callback(lambda _: player.command("next"))
-        self.app.menu["Show Island"].set_callback(lambda _: self.show_island())
+        self.app.menu["Previous Track"].set_callback(lambda _: self.command("prev"))
+        self.app.menu["Play / Pause"].set_callback(lambda _: self.command("toggle"))
+        self.app.menu["Next Track"].set_callback(lambda _: self.command("next"))
+        self.app.menu["Show Island"].set_callback(lambda _: self.command("show"))
         self.app.menu["Browser setup help"].set_callback(lambda _: self.browser_help())
         self.app.menu["Quit Music Island"].set_callback(lambda _: self.quit())
         self.app.menu["Now Playing"].set_callback(None)
         self.app.menu["Now Playing"].title = "No track playing"
-        # Tk and AppKit must be serviced on the same main thread on macOS.
-        # Pump Tk from rumps' main run loop instead of starting Tk in a worker thread.
-        rumps.timer(1 / 60)(self.pump_tk)
+        rumps.timer(1)(self.refresh)
 
-    def pump_tk(self, _):
+    def request(self, path, payload=None):
         try:
-            self.root.update()
-        except tkinter.TclError:
-            rumps.quit_application()
-            return
-        title = self.player.title.strip()
-        artist = self.player.artist.strip()
-        label = f"{artist} — {title}" if artist and title else title or "No track playing"
-        self.app.menu["Now Playing"].title = label[:80]
-        self.app.title = "♫" if self.player.playing else "♪"
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{PORT}{path}",
+                data=json.dumps(payload).encode() if payload is not None else None,
+                headers={"X-Island-Control": os.environ.get("MUSIC_ISLAND_CONTROL_TOKEN", ""),
+                         "Content-Type": "application/json"},
+                method="POST" if payload is not None else "GET",
+            )
+            with urllib.request.urlopen(req, timeout=1) as response:
+                return json.loads(response.read().decode())
+        except (OSError, ValueError):
+            return None
 
-    def show_island(self):
-        self.root.deiconify()
-        self.root.attributes("-topmost", True)
+    def command(self, name):
+        self.request("/control", {"name": name})
+
+    def refresh(self, _):
+        state = self.request("/now-playing")
+        if state:
+            title, artist = state.get("title", ""), state.get("artist", "")
+            self.app.menu["Now Playing"].title = (f"{artist} — {title}" if artist and title else title)[:80]
+            self.app.title = "♫" if state.get("playing") else "♪"
 
     def browser_help(self):
         rumps.alert(
@@ -357,18 +362,42 @@ class MenuBar:
         )
 
     def quit(self):
-        try:
-            self.root.destroy()
-        finally:
-            rumps.quit_application()
+        self.command("quit")
+        rumps.quit_application()
 
     def run(self):
         self.app.run()
 
 
-def handler_for(player):
+def handler_for(player, ui_actions, control_token):
     class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/now-playing" or self.headers.get("X-Island-Control") != control_token:
+                return self.send_error(403)
+            body = json.dumps({"title": player.title, "artist": player.artist,
+                               "playing": player.playing}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_POST(self):
+            if self.path == "/control":
+                if self.headers.get("X-Island-Control") != control_token:
+                    return self.send_error(403)
+                size = int(self.headers.get("Content-Length") or 0)
+                try:
+                    name = json.loads(self.rfile.read(size)).get("name")
+                except (ValueError, AttributeError):
+                    return self.send_error(400)
+                if name in ("show", "quit"):
+                    ui_actions.put(name)
+                elif name in ("prev", "toggle", "next"):
+                    player.command(name)
+                self.send_response(204)
+                self.end_headers()
+                return
             # свой заголовок: обычная веб-страница не сможет прислать его на 127.0.0.1 без разрешения
             if self.path != "/state" or self.headers.get("X-Island") != "1":
                 return self.send_error(403)
@@ -395,16 +424,43 @@ def handler_for(player):
 def main():
     if rumps is None:
         raise SystemExit("rumps is required for the macOS menu bar app. Install macos/requirements.txt.")
+    if sys.argv[1:] == ["--menu-agent"]:
+        MenuBar().run()
+        return
     player = BrowserPlayer()
+    ui = island.Island(player)
+    control_token = secrets.token_urlsafe(24)
+    ui_actions = queue.Queue()
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", PORT), handler_for(player))
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), handler_for(player, ui_actions, control_token))
     except OSError:  # порт занят — островок уже запущен
         raise SystemExit("Островок уже запущен.")
     threading.Thread(target=server.serve_forever, daemon=True).start()
     ScriptableBrowserTabs(player)
     SystemNowPlaying(player)
-    ui = island.Island(player)
-    MenuBar(player, ui.root).run()
+    env = os.environ.copy()
+    env["MUSIC_ISLAND_CONTROL_TOKEN"] = control_token
+    menu = subprocess.Popen([sys.executable, "--menu-agent"], env=env,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    def process_ui_actions():
+        try:
+            while True:
+                action = ui_actions.get_nowait()
+                if action == "show":
+                    ui.root.deiconify()
+                    ui.root.attributes("-topmost", True)
+                elif action == "quit":
+                    ui.root.destroy()
+                    return
+        except queue.Empty:
+            pass
+        ui.root.after(50, process_ui_actions)
+    ui.root.after(50, process_ui_actions)
+    try:
+        ui.root.mainloop()
+    finally:
+        menu.terminate()
+        server.shutdown()
 
 
 if __name__ == "__main__":
