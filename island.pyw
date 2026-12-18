@@ -2,7 +2,8 @@
 # Видео (YouTube и т.п.) не показывает: у них прямоугольная обложка, у музыки — квадратная.
 # На паузе через 10 с сворачивается в таблетку (клик — развернуть и нажать ▶).
 # Запуск: двойной клик (pythonw, без консоли). Выход: правый клик по островку или MusicIsland.exe в диспетчере задач.
-# Стрелка внизу — свернуть в таблетку, клик по таблетке — развернуть. Клик по уведомлению — скрыть его.
+# Стрелка внизу — свернуть в таблетку, клик по таблетке — развернуть. ✕ — спрятать совсем до следующего трека.
+# Клик по уведомлению — скрыть его.
 # Полоска под названием — перемотка. Текст отстаёт: клик по строке (следующая строка — сейчас) или колесо мыши (±0.5 с).
 # Зависимости Windows: requirements-windows.txt. На Mac этот файл подключает macos/island_mac.py (музыка из браузера).
 import asyncio, bisect, ctypes, io, json, math, os, re, sys, threading, time, urllib.parse, urllib.request
@@ -35,10 +36,10 @@ COLLAPSE_AFTER_PAUSE, NOTE_SECONDS = 10, 5  # на паузе через 10 с �
 # база уведомлений Windows: её журнал меняется при каждом новом уведомлении — смотреть на него почти бесплатно
 WPN_WAL = os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db-wal")
 if WINDOWS:
-    PREV, PLAY, PAUSE, NEXT, CHEVRON = "\uE892", "\uF5B0", "\uF8AE", "\uE893", "\uE70E"  # шрифт Segoe Fluent Icons
+    PREV, PLAY, PAUSE, NEXT, CHEVRON, CLOSE = "\uE892", "\uF5B0", "\uF8AE", "\uE893", "\uE70E", "\uE711"  # Segoe Fluent Icons
     ICONS, REGULAR, SEMIBOLD = "Segoe Fluent Icons", dict(family="Segoe UI"), dict(family="Segoe UI Semibold")
 else:  # \uFE0E — значок как символ, а не цветной эмодзи
-    PREV, PLAY, PAUSE, NEXT, CHEVRON = "\u23EE\uFE0E", "\u25B6\uFE0E", "\u23F8\uFE0E", "\u23ED\uFE0E", "\u2303"
+    PREV, PLAY, PAUSE, NEXT, CHEVRON, CLOSE = "\u23EE\uFE0E", "\u25B6\uFE0E", "\u23F8\uFE0E", "\u23ED\uFE0E", "\u2303", "\u2715"
     ICONS, REGULAR, SEMIBOLD = "Helvetica Neue", dict(family="Helvetica Neue"), dict(family="Helvetica Neue", weight="bold")
 BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 STAMP = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
@@ -468,6 +469,7 @@ class Island:
         self.p, self.mode, self.alpha, self.win_a, self.shown = player, None, 0.0, 0.0, False
         self.note, self.note_until, self.version, self.line, self.lyr_a, self.lyr_dy = None, 0, -1, None, 1.0, 0.0
         self.collapsed, self.pause_open = False, False  # pause_open: развернули таблетку на паузе
+        self.hidden_track = None  # ✕: этот трек не показываем совсем — до следующего
         self.root = root = tk.Tk()
         if not WINDOWS:
             root.tk.call("tk", "scaling", 96 / 72)  # те же размеры шрифтов, что на Windows
@@ -535,7 +537,12 @@ class Island:
         self.colors.update({bar: WHITE for bar in self.eq})
         self.meter, self.level = None, 0.0
         c.tag_bind(self.bg, "<Button-1>", lambda e: self.expand() if self.mode == "mini" else None)
-        c.tag_bind("mini", "<Button-1>", lambda e: self.expand())
+        c.tag_bind("mini", "<Button-1>", lambda e: None if "x" in c.gettags("current") else self.expand())
+        # ✕ — спрятать совсем, чтобы не перекрывал, например, вкладки браузера; вернётся со следующим треком
+        self.close = text(W - 22, 0, GRAY, "music", text=CLOSE, font=(ICONS, 8))
+        mini_close = text(W / 2 + 50, SMALL_H / 2, GRAY, ("mini", "x"), text=CLOSE, font=(ICONS, 8))
+        for item in (self.close, mini_close):
+            c.tag_bind(item, "<Button-1>", lambda e: setattr(self, "hidden_track", (self.p.title, self.p.artist)))
         # уведомление
         self.icon = c.create_image(px(OX + 12), px(14), anchor="nw", tags="note", state="hidden")
         self.n_app = text(66, 10, GRAY, "note", anchor="nw", font=self.f_small)
@@ -561,7 +568,8 @@ class Island:
             self.note = p.notes.pop(0)
             self.show_note(self.note)
             self.note_until = now + NOTE_SECONDS
-        music = bool(p.title) and p.is_music  # на паузе не прячемся: сворачиваемся в таблетку
+        # на паузе не прячемся (сворачиваемся в таблетку); прячемся, только если трек скрыли крестиком
+        music = bool(p.title) and p.is_music and (p.title, p.artist) != self.hidden_track
         if p.playing:
             self.pause_open = False
         paused_long = not p.playing and now - p.paused_at >= COLLAPSE_AFTER_PAUSE and not self.pause_open
@@ -708,6 +716,7 @@ class Island:
             self.bg_img = ImageTk.PhotoImage(img)
             c.itemconfig(self.bg, image=self.bg_img)
             c.coords(self.hide, px(OX + W / 2), h - px(9))
+            c.coords(self.close, px(OX + W - 22), h - px(9))
         self.singing = self.scrolling = False
         if self.old_words:
             if self.lyr_a >= 0.4:  # старая погасла полностью — убираем, чтобы не закрывала проявляющуюся новую
