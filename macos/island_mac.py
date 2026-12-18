@@ -1,10 +1,11 @@
 # Островок для macOS. Что играет на Яндекс Музыке или SoundCloud, сообщает расширение браузера (папка extension/):
 # оно шлёт трек сюда, на 127.0.0.1 — наружу ничего не уходит. Окно, тексты песен и анимации — общие с Windows (island.pyw).
-# Запуск: start.command (или python3 island_mac.py). Выход: правый клик по островку.
-import importlib.machinery, json, os, threading, time, urllib.request
+# Запуск: приложение Music Island.app из релиза, или start.command / python3 island_mac.py. Выход: правый клик по островку.
+import importlib.machinery, json, os, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# общий код островка: рядом в репозитории или внутри собранного приложения (PyInstaller кладёт его в _MEIPASS)
+ROOT = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 island = importlib.machinery.SourceFileLoader("island", os.path.join(ROOT, "island.pyw")).load_module()
 
 PORT = 47823  # тот же порт прописан в extension/background.js и manifest.json

@@ -1,0 +1,71 @@
+# Новый тег вида v1.2.3 → собирает MusicIsland.exe (Windows) и Music-Island-macOS.dmg (Mac) и выкладывает релиз.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-windows.txt pyinstaller
+      - run: python test_island.py
+      - run: pyinstaller --noconfirm --onefile --windowed --name MusicIsland --collect-submodules winrt island.pyw
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/MusicIsland.exe
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r macos/requirements.txt pyinstaller
+      - run: python test_island.py
+      - name: Build Music Island.app
+        run: |
+          pyinstaller --noconfirm --windowed --name "Music Island" --add-data "island.pyw:." \
+            --hidden-import tkinter --hidden-import tkinter.font --hidden-import PIL.Image --hidden-import PIL.ImageTk \
+            --hidden-import PIL.ImageDraw --hidden-import PIL.ImageOps --hidden-import difflib --hidden-import html.parser \
+            --hidden-import concurrent.futures --hidden-import bisect \
+            macos/island_mac.py
+          # фоновое приложение: без значка в Dock
+          plutil -insert LSUIElement -bool true "dist/Music Island.app/Contents/Info.plist"
+          codesign --force --deep -s - "dist/Music Island.app"
+      - name: Build .dmg
+        run: |
+          mkdir dmg && cp -R "dist/Music Island.app" dmg/ && ln -s /Applications dmg/Applications
+          hdiutil create -volname "Music Island" -srcfolder dmg -ov -format UDZO Music-Island-macOS.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: Music-Island-macOS.dmg
+
+  release:
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - run: cd extension && zip -r ../Music-Island-browser-extension.zip .
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Music Island ${{ github.ref_name }}
+          body_path: .github/release-notes.md
+          files: |
+            artifacts/windows/MusicIsland.exe
+            artifacts/macos/Music-Island-macOS.dmg
+            Music-Island-browser-extension.zip

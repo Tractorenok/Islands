@@ -15,7 +15,13 @@
 На паузе островок через 10 секунд сам сворачивается в таблетку. Видео (YouTube) он не показывает — только музыку.
 На Windows в островке ещё появляются уведомления.
 
-## Установка
+## Скачать
+
+Готовые приложения — в [последнем релизе](https://github.com/Tractorenok/Islands/releases/latest):
+`MusicIsland.exe` для Windows и `Music-Island-macOS.dmg` для Mac (плюс расширение для браузера).
+Как поставить — написано там же.
+
+## Установка из исходников
 
 **Windows**
 1. Поставь [Python](https://www.python.org/downloads/) (при установке отметь «Add python.exe to PATH»).
