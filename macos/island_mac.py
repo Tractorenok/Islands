@@ -3,6 +3,11 @@
 # Запуск: приложение Music Island.app из релиза, или start.command / python3 island_mac.py. Выход: правый клик по островку.
 import importlib.machinery, json, os, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+# Всё, что нужно island.pyw. Он подгружается во время работы, и сборщик приложения (PyInstaller) сам этих модулей
+# не видит — без явного импорта их нет внутри Music Island.app («No module named 'asyncio'»).
+import asyncio, bisect, ctypes, io, math, re, urllib.parse, concurrent.futures, difflib, html.parser, datetime  # noqa: F401
+import tkinter, tkinter.font  # noqa: F401
+from PIL import Image, ImageDraw, ImageOps, ImageTk  # noqa: F401
 
 # общий код островка: рядом в репозитории или внутри собранного приложения (PyInstaller кладёт его в _MEIPASS)
 ROOT = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
