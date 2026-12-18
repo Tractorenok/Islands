@@ -1,7 +1,7 @@
 # Островок для macOS. Safari и Chromium-вкладки читаются через локальное управление браузером; Firefox — через расширение.
 # Окно, тексты песен и анимации — общие с Windows (island.pyw).
 # Запуск: приложение Music Island.app из релиза, или start.command / python3 island_mac.py. Выход: правый клик по островку.
-import importlib.machinery, json, os, subprocess, sys, threading, time, urllib.request
+import base64, importlib.machinery, json, os, subprocess, sys, threading, time, urllib.request
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # Всё, что нужно island.pyw. Он подгружается во время работы, и сборщик приложения (PyInstaller) сам этих модулей
@@ -72,6 +72,29 @@ class BrowserPlayer(island.Player):
         if self.playing and not playing:
             self.paused_at = now
         self.playing = playing
+
+    def apply_system(self, payload):
+        """Apply metadata published to macOS Now Playing (including standalone music apps)."""
+        if not isinstance(payload, dict) or not payload.get("title"):
+            return
+        state = {
+            "title": payload.get("title"), "artist": payload.get("artist"),
+            "album": payload.get("album"), "duration": payload.get("duration") or 0,
+            "position": payload.get("elapsedTimeNow", payload.get("elapsedTime", 0)) or 0,
+            "playing": bool(payload.get("playing")), "artwork": "",
+            "canPrev": True, "canNext": True, "canSeek": False,
+        }
+        with self.lock:
+            self.apply(state)
+            artwork = payload.get("artworkData")
+            if artwork and (self.title == state["title"] and self.artist == (state["artist"] or "")):
+                try:
+                    image = base64.b64decode(artwork, validate=True)
+                    if image != self.cover:
+                        self.cover = image
+                        self.version += 1
+                except (ValueError, TypeError):
+                    pass
 
     def load_cover(self, url, title, artist):
         if not url.startswith("https://"):  # обложку берём только с сайта по https
@@ -249,6 +272,43 @@ return resultText'''
             time.sleep(1)
 
 
+class SystemNowPlaying:
+    """Read the macOS system media session through the bundled MediaRemote adapter."""
+
+    def __init__(self, player):
+        self.player = player
+        root = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+        self.runtime = os.path.join(root, "mediaremote-runtime")
+        self.framework = os.path.join(self.runtime, "MediaRemoteAdapter.framework")
+        self.script = os.path.join(self.runtime, "mediaremote-adapter.pl")
+        threading.Thread(target=self.run, name="MusicIslandNowPlaying", daemon=True).start()
+
+    def run(self):
+        if not (os.path.isfile(self.script) and os.path.isdir(self.framework)):
+            return  # source/dev run without the optional native adapter
+        while True:
+            proc = None
+            try:
+                proc = subprocess.Popen(
+                    ["/usr/bin/perl", self.script, self.framework, "stream", "--no-diff"],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1,
+                )
+                for line in proc.stdout:
+                    try:
+                        event = json.loads(line)
+                        payload = event.get("payload", event)
+                        if event.get("type") == "data" and isinstance(payload, dict):
+                            self.player.apply_system(payload)
+                    except (ValueError, AttributeError):
+                        continue
+            except (OSError, subprocess.SubprocessError):
+                pass
+            finally:
+                if proc and proc.poll() is None:
+                    proc.terminate()
+            time.sleep(5)
+
+
 class MenuBar:
     """Keep the Mac app visible and controllable from the menu bar, like the Windows tray app."""
 
@@ -342,6 +402,7 @@ def main():
         raise SystemExit("Островок уже запущен.")
     threading.Thread(target=server.serve_forever, daemon=True).start()
     ScriptableBrowserTabs(player)
+    SystemNowPlaying(player)
     ui = island.Island(player)
     MenuBar(player, ui.root).run()
 

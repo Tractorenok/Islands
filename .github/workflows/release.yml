@@ -33,9 +33,20 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install -r macos/requirements.txt pyinstaller
       - run: python test_island.py
+      - name: Build system Now Playing adapter
+        run: |
+          git clone https://github.com/ungive/mediaremote-adapter.git work/mediaremote-adapter
+          git -C work/mediaremote-adapter checkout 9e9dcbe4f05e322a35e818c256b3e960c3a74f28
+          cmake -S work/mediaremote-adapter -B work/mediaremote-adapter-build -DCMAKE_BUILD_TYPE=Release
+          cmake --build work/mediaremote-adapter-build --config Release
+          mkdir -p macos/mediaremote-runtime
+          cp work/mediaremote-adapter/bin/mediaremote-adapter.pl macos/mediaremote-runtime/
+          cp -R work/mediaremote-adapter-build/MediaRemoteAdapter.framework macos/mediaremote-runtime/
+          cp work/mediaremote-adapter/LICENSE macos/mediaremote-runtime/MEDIAREMOTE-LICENSE
       - name: Build Music Island.app
         run: |
           pyinstaller --noconfirm --windowed --name "Music Island" --icon assets/MusicIsland.icns --add-data "island.pyw:." --hidden-import rumps \
+            --add-data "macos/mediaremote-runtime:mediaremote-runtime" \
             --hidden-import tkinter --hidden-import tkinter.font --hidden-import PIL.Image --hidden-import PIL.ImageTk \
             --hidden-import PIL.ImageDraw --hidden-import PIL.ImageOps --hidden-import difflib --hidden-import html.parser \
             --hidden-import concurrent.futures --hidden-import bisect \
