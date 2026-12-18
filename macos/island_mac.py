@@ -1,13 +1,14 @@
-# Островок для macOS. Что играет на Яндекс Музыке или SoundCloud, сообщает расширение браузера (папка extension/):
-# оно шлёт трек сюда, на 127.0.0.1 — наружу ничего не уходит. Окно, тексты песен и анимации — общие с Windows (island.pyw).
+# Островок для macOS. Safari и Chromium-вкладки читаются через локальное управление браузером; Firefox — через расширение.
+# Окно, тексты песен и анимации — общие с Windows (island.pyw).
 # Запуск: приложение Music Island.app из релиза, или start.command / python3 island_mac.py. Выход: правый клик по островку.
-import importlib.machinery, json, os, sys, threading, time, urllib.request
+import importlib.machinery, json, os, subprocess, sys, threading, time, urllib.request
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # Всё, что нужно island.pyw. Он подгружается во время работы, и сборщик приложения (PyInstaller) сам этих модулей
 # не видит — без явного импорта их нет внутри Music Island.app («No module named 'asyncio'»).
 import asyncio, bisect, ctypes, io, math, re, urllib.parse, concurrent.futures, difflib, html.parser, datetime  # noqa: F401
 import tkinter, tkinter.font  # noqa: F401
+from AppKit import NSWorkspace  # noqa: F401
 from PIL import Image, ImageDraw, ImageOps, ImageTk  # noqa: F401
 
 try:
@@ -102,6 +103,152 @@ class BrowserPlayer(island.Player):
                 self.commands.append({"name": "seek", "seconds": max(0.01, seconds)})
 
 
+class ScriptableBrowserTabs:
+    """Read the current media session from Safari/Chromium tabs without an extension.
+
+    macOS/browser automation must be explicitly allowed by the user. Firefox does not expose a
+    comparable AppleScript API, so it continues to use the optional browser extension.
+    """
+
+    JS = r'''(() => {
+      const commands = __COMMANDS_BY_URL__[location.href] || [];
+      const media = [...document.querySelectorAll("audio,video")].find(m => !m.paused && !m.ended)
+        || document.querySelector("audio,video");
+      const meta = navigator.mediaSession && navigator.mediaSession.metadata;
+      const click = (pattern) => {
+        const nodes = [...document.querySelectorAll("button,[role=button]")];
+        const node = nodes.find(n => pattern.test([
+          n.getAttribute("aria-label"), n.getAttribute("title"), n.getAttribute("data-testid"), n.innerText
+        ].filter(Boolean).join(" ")));
+        if (node) node.click();
+        return !!node;
+      };
+      for (const cmd of commands) {
+        if (cmd.name === "seek" && media && Number.isFinite(media.duration))
+          media.currentTime = Math.max(0, Math.min(media.duration, Number(cmd.seconds) || 0));
+        else if (cmd.name === "toggle") {
+          const playing = (navigator.mediaSession && navigator.mediaSession.playbackState === "playing")
+            || !!(media && !media.paused);
+          if (!click(playing ? /pause|пауза/i : /play|воспроизвести|продолжить/i) && media)
+            playing ? media.pause() : media.play();
+        } else if (cmd.name === "next") click(/next|следующ/i);
+        else if (cmd.name === "prev") click(/previous|prev|предыдущ/i);
+      }
+      if (!meta || !meta.title) return "";
+      const art = [...(meta.artwork || [])].sort((a,b) => (parseInt(b.sizes)||0)-(parseInt(a.sizes)||0))[0];
+      const duration = media && Number.isFinite(media.duration) ? media.duration : 0;
+      return JSON.stringify({
+        _tab: location.href, title: meta.title, artist: meta.artist || "", album: meta.album || "",
+        artwork: art ? art.src : "", duration, position: media ? media.currentTime : 0,
+        playing: (navigator.mediaSession.playbackState === "playing") || !!(media && !media.paused),
+        canPrev: !!(meta && document.querySelector('button[aria-label*="previous" i],button[aria-label*="предыдущ" i]')),
+        canNext: !!(meta && document.querySelector('button[aria-label*="next" i],button[aria-label*="следующ" i]')),
+        canSeek: !!media
+      });
+    })()'''
+    BROWSERS = (
+        ("Safari", "safari", "com.apple.Safari"),
+        ("Google Chrome", "chrome", "com.google.Chrome"),
+        ("Brave Browser", "chrome", "com.brave.Browser"),
+        ("Microsoft Edge", "chrome", "com.microsoft.edgemac"),
+    )
+    DOMAINS = ("soundcloud.com", "music.yandex.", "vk.com", "vk.ru", "music.vk.com")
+
+    def __init__(self, player):
+        self.player = player
+        self.pending, self.seen, self.retry_after = {}, {}, {}
+        threading.Thread(target=self.run, name="MusicIslandBrowserReader", daemon=True).start()
+
+    @staticmethod
+    def as_string(value):
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+
+    def script(self, app_name, kind):
+        app = self.as_string(app_name)
+        pending = {key.split(":", 1)[1]: commands for key, commands in self.pending.items()
+                   if key.startswith(app_name + ":")}
+        self.pending = {key: commands for key, commands in self.pending.items()
+                        if not key.startswith(app_name + ":")}
+        js_literal = self.as_string(self.JS.replace("__COMMANDS_BY_URL__", json.dumps(pending)))
+        if kind == "safari":
+            expr = f"do JavaScript {js_literal} in t"
+        else:
+            expr = f"execute t javascript {js_literal}"
+        domains = " or ".join(f"pageUrl contains {self.as_string(d)}" for d in self.DOMAINS)
+        return f'''set resultText to ""
+tell application {app}
+  if it is running then
+    repeat with w in windows
+      repeat with t in tabs of w
+        try
+          set pageUrl to URL of t
+          if {domains} then
+            set itemState to {expr}
+            if itemState is not missing value and itemState is not "" then
+              set resultText to resultText & itemState & linefeed
+            end if
+          end if
+        end try
+      end repeat
+    end repeat
+  end if
+end tell
+return resultText'''
+
+    def scan(self, app_name, kind):
+        if time.monotonic() < self.retry_after.get(app_name, 0):
+            return None
+        script = self.script(app_name, kind)
+        try:
+            result = subprocess.run(["/usr/bin/osascript", "-l", "AppleScript"], input=script,
+                                    capture_output=True, text=True, timeout=4)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if result.returncode:
+            self.retry_after[app_name] = time.monotonic() + 10
+            return None
+        self.retry_after.pop(app_name, None)
+        states = []
+        for line in result.stdout.splitlines():
+            try:
+                state = json.loads(line)
+            except ValueError:
+                continue
+            tab = state.pop("_tab", None)
+            if tab:
+                states.append((f"{app_name}:{tab}", state))
+        return states
+
+    def run(self):
+        while True:
+            current = set()
+            successful_apps = set()
+            running_ids = {app.bundleIdentifier() for app in NSWorkspace.sharedWorkspace().runningApplications()
+                           if app.bundleIdentifier()}
+            for app_name, kind, bundle_id in self.BROWSERS:
+                if bundle_id not in running_ids:
+                    successful_apps.add(app_name)
+                    continue
+                states = self.scan(app_name, kind)
+                if states is None:
+                    continue
+                successful_apps.add(app_name)
+                for tab, state in states:
+                    current.add(tab)
+                    commands = self.player.receive(tab, state)
+                    if commands:
+                        self.pending[tab] = commands
+            retained = {}
+            for tab in self.seen.keys() - current:
+                app_name = tab.partition(":")[0]
+                if app_name in successful_apps:
+                    self.player.receive(tab, None)
+                else:
+                    retained[tab] = True
+            self.seen = retained | {tab: True for tab in current}
+            time.sleep(1)
+
+
 class MenuBar:
     """Keep the Mac app visible and controllable from the menu bar, like the Windows tray app."""
 
@@ -109,12 +256,13 @@ class MenuBar:
         self.player, self.root = player, root
         self.app = rumps.App("Music Island", title="♫", quit_button=None, menu=[
             "Now Playing", None, "Previous Track", "Play / Pause", "Next Track",
-            "Show Island", "Quit Music Island",
+            "Show Island", "Browser setup help", "Quit Music Island",
         ])
         self.app.menu["Previous Track"].set_callback(lambda _: player.command("prev"))
         self.app.menu["Play / Pause"].set_callback(lambda _: player.command("toggle"))
         self.app.menu["Next Track"].set_callback(lambda _: player.command("next"))
         self.app.menu["Show Island"].set_callback(lambda _: self.show_island())
+        self.app.menu["Browser setup help"].set_callback(lambda _: self.browser_help())
         self.app.menu["Quit Music Island"].set_callback(lambda _: self.quit())
         self.app.menu["Now Playing"].set_callback(None)
         self.app.menu["Now Playing"].title = "No track playing"
@@ -137,6 +285,16 @@ class MenuBar:
     def show_island(self):
         self.root.deiconify()
         self.root.attributes("-topmost", True)
+
+    def browser_help(self):
+        rumps.alert(
+            title="Music Island browser access",
+            message=("For Safari, first enable developer features in Safari Settings → Advanced, "
+                     "then turn on Develop → Allow JavaScript from Apple Events. "
+                     "For Chrome, use View → Developer → Allow JavaScript from Apple Events. "
+                     "Then allow Music Island to control that browser when macOS asks. "
+                     "This reads supported music tabs locally. Firefox requires the Music Island extension."),
+        )
 
     def quit(self):
         try:
@@ -183,6 +341,7 @@ def main():
     except OSError:  # порт занят — островок уже запущен
         raise SystemExit("Островок уже запущен.")
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    ScriptableBrowserTabs(player)
     ui = island.Island(player)
     MenuBar(player, ui.root).run()
 
