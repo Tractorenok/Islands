@@ -18,7 +18,7 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements-windows.txt pyinstaller
       - run: python test_island.py
-      - run: pyinstaller --noconfirm --onefile --windowed --name MusicIsland --collect-submodules winrt island.pyw
+      - run: pyinstaller --noconfirm --onefile --windowed --name MusicIsland --icon assets/MusicIsland.ico --collect-submodules winrt island.pyw
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -31,11 +31,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r macos/requirements.txt pyinstaller
+      - run: python -m pip install -r macos/requirements.txt pyinstaller
       - run: python test_island.py
       - name: Build Music Island.app
         run: |
-          pyinstaller --noconfirm --windowed --name "Music Island" --add-data "island.pyw:." \
+          pyinstaller --noconfirm --windowed --name "Music Island" --icon assets/MusicIsland.icns --add-data "island.pyw:." --hidden-import rumps \
             --hidden-import tkinter --hidden-import tkinter.font --hidden-import PIL.Image --hidden-import PIL.ImageTk \
             --hidden-import PIL.ImageDraw --hidden-import PIL.ImageOps --hidden-import difflib --hidden-import html.parser \
             --hidden-import concurrent.futures --hidden-import bisect \
@@ -61,6 +61,7 @@ jobs:
         with:
           path: artifacts
       - run: cd extension && zip -r ../Music-Island-browser-extension.zip .
+      - run: cd extension && zip -r ../Music-Island-firefox-extension.zip .
       - uses: softprops/action-gh-release@v2
         with:
           name: Music Island ${{ github.ref_name }}
@@ -69,3 +70,4 @@ jobs:
             artifacts/windows/MusicIsland.exe
             artifacts/macos/Music-Island-macOS.dmg
             Music-Island-browser-extension.zip
+            Music-Island-firefox-extension.zip

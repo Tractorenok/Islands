@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Music Island bridge",
-  "version": "1.0",
-  "description": "Передаёт трек с Яндекс Музыки и SoundCloud в островок Music Island на этом компьютере.",
+  "version": "1.1.1",
+  "description": "Передаёт трек с Яндекс Музыки, SoundCloud и VK в Music Island.",
   "host_permissions": ["http://127.0.0.1:47823/*"],
   "background": {
     "service_worker": "background.js",
@@ -11,14 +11,18 @@
   "content_scripts": [
     {
       "matches": ["https://music.yandex.ru/*", "https://music.yandex.com/*", "https://music.yandex.by/*",
-                  "https://music.yandex.kz/*", "https://soundcloud.com/*"],
+                  "https://music.yandex.kz/*", "https://soundcloud.com/*", "https://vk.com/*",
+                  "https://*.vk.com/*", "https://vk.ru/*", "https://*.vk.ru/*",
+                  "https://music.vk.com/*", "https://*.music.vk.com/*"],
       "js": ["page.js"],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
       "matches": ["https://music.yandex.ru/*", "https://music.yandex.com/*", "https://music.yandex.by/*",
-                  "https://music.yandex.kz/*", "https://soundcloud.com/*"],
+                  "https://music.yandex.kz/*", "https://soundcloud.com/*", "https://vk.com/*",
+                  "https://*.vk.com/*", "https://vk.ru/*", "https://*.vk.ru/*",
+                  "https://music.vk.com/*", "https://*.music.vk.com/*"],
       "js": ["bridge.js"],
       "run_at": "document_start"
     }

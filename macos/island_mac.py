@@ -9,6 +9,11 @@ import asyncio, bisect, ctypes, io, math, re, urllib.parse, concurrent.futures, 
 import tkinter, tkinter.font  # noqa: F401
 from PIL import Image, ImageDraw, ImageOps, ImageTk  # noqa: F401
 
+try:
+    import rumps
+except ImportError:
+    rumps = None
+
 # общий код островка: рядом в репозитории или внутри собранного приложения (PyInstaller кладёт его в _MEIPASS)
 ROOT = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 island = importlib.machinery.SourceFileLoader("island", os.path.join(ROOT, "island.pyw")).load_module()
@@ -96,6 +101,44 @@ class BrowserPlayer(island.Player):
                 self.commands.append({"name": "seek", "seconds": max(0.01, seconds)})
 
 
+class MenuBar:
+    """Keep the Mac app visible and controllable from the menu bar, like the Windows tray app."""
+
+    def __init__(self, player, root):
+        self.player, self.root = player, root
+        self.app = rumps.App("Music Island", title="♫", quit_button=None, menu=[
+            "Now Playing", None, "Previous Track", "Play / Pause", "Next Track",
+            "Show Island", "Quit Music Island",
+        ])
+        self.app.menu["Previous Track"].set_callback(lambda _: player.command("prev"))
+        self.app.menu["Play / Pause"].set_callback(lambda _: player.command("toggle"))
+        self.app.menu["Next Track"].set_callback(lambda _: player.command("next"))
+        self.app.menu["Show Island"].set_callback(lambda _: self.show_island())
+        self.app.menu["Quit Music Island"].set_callback(lambda _: root.after(0, self.quit))
+        self.app.menu["Now Playing"].set_callback(None)
+        self.app.menu["Now Playing"].set_enabled(False)
+        self.app.menu["Now Playing"].title = "No track playing"
+        self.app.timer = rumps.Timer(self.refresh, 1)
+
+    def refresh(self, _):
+        title = self.player.title.strip()
+        artist = self.player.artist.strip()
+        label = f"{artist} — {title}" if artist and title else title or "No track playing"
+        self.app.menu["Now Playing"].title = label[:80]
+        self.app.title = "♫" if self.player.playing else "♪"
+
+    def show_island(self):
+        self.root.deiconify()
+        self.root.attributes("-topmost", True)
+
+    def quit(self):
+        threading.Thread(target=self.root.destroy, daemon=True).start()
+        self.app.quit()
+
+    def run(self):
+        self.app.run()
+
+
 def handler_for(player):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -123,13 +166,17 @@ def handler_for(player):
 
 
 def main():
+    if rumps is None:
+        raise SystemExit("rumps is required for the macOS menu bar app. Install macos/requirements.txt.")
     player = BrowserPlayer()
     try:
         server = ThreadingHTTPServer(("127.0.0.1", PORT), handler_for(player))
     except OSError:  # порт занят — островок уже запущен
         raise SystemExit("Островок уже запущен.")
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    island.Island(player).root.mainloop()
+    ui = island.Island(player)
+    threading.Thread(target=ui.root.mainloop, daemon=True).start()
+    MenuBar(player, ui.root).run()
 
 
 if __name__ == "__main__":
