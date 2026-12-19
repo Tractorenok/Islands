@@ -4,7 +4,7 @@
 #   • Spotify и «Музыка» (Apple Music) — через их собственный AppleScript;
 #   • остальные приложения (Яндекс Музыка для Mac и т.п.) — через системный Now Playing (mediaremote-adapter).
 # Окно, тексты песен и анимации — общие с Windows (island.pyw).
-# Запуск: приложение Music Island.app из релиза, или start.command / python3 island_mac.py. Выход: правый клик по островку.
+# Запуск: приложение Music Island.app из релиза, или start.command / python3 island_mac.py. Выход: правый клик по островку → «Выход» или меню ♫.
 import atexit, base64, contextlib, importlib.machinery, json, os, plistlib, subprocess, sys, threading, time, urllib.request
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -252,7 +252,7 @@ return resultText'''
         while True:
             current = set()
             successful_apps = set()
-            running_ids = running_apps()
+            running_ids = running_apps() if island.SETTINGS["src_browsers"] else set()  # выключены — как будто закрыты
             for app_name, kind, bundle_id in self.BROWSERS:
                 if bundle_id not in running_ids:
                     successful_apps.add(app_name)
@@ -325,7 +325,7 @@ end tell'''
 
     def run(self):
         while True:
-            running = running_apps()
+            running = running_apps() if island.SETTINGS["src_apps"] else set()
             for name, (bundle_id, scale, extra) in self.APPS.items():
                 # не запущен — не трогаем: AppleScript сам запустил бы приложение
                 state = parse_app_state(osascript(self.script(name, scale, extra))) if bundle_id in running else None
@@ -424,7 +424,8 @@ class NowPlaying:
         while True:
             with self.lock:
                 info = self.info
-            state = None if info.get("bundleIdentifier") in self.SKIP else now_playing_state(info, time.time())
+            skip = not island.SETTINGS["src_nowplaying"] or info.get("bundleIdentifier") in self.SKIP
+            state = None if skip else now_playing_state(info, time.time())
             for cmd in self.player.receive("nowplaying", state):
                 if cmd["name"] == "seek":
                     self.send(["seek", str(round(float(cmd["seconds"]) * 1e6))])
@@ -436,21 +437,44 @@ class NowPlaying:
 
 
 class MacIsland(island.Island):
-    """Окно островка на Mac: под строкой меню, поверх полноэкранных приложений и на всех рабочих столах."""
+    """Окно островка на Mac: под строкой меню (или у выреза камеры), поверх полноэкранных приложений и на всех
+    рабочих столах."""
 
-    def __init__(self, player):
-        super().__init__(player)
-        screen = NSScreen.screens()[0]  # главный экран, на нём строка меню
-        frame, visible = screen.frame(), screen.visibleFrame()
+    @staticmethod
+    def screen():
+        return NSScreen.screens()[0]  # главный экран, на нём строка меню
+
+    def black(self):
+        return island.SETTINGS["style"] == "attached"
+
+    def notch(self):
+        try:  # macOS 12+: высота выреза камеры; без выреза — 0
+            return round(self.screen().safeAreaInsets().top)
+        except AttributeError:
+            return 0
+
+    def top_margin(self):
+        frame, visible = self.screen().frame(), self.screen().visibleFrame()
         menu_bar = frame.origin.y + frame.size.height - (visible.origin.y + visible.size.height)
-        x = (self.root.winfo_screenwidth() - self.px(island.WIN_W)) // 2
         # раньше стоял на 8 px от верха и наполовину прятался под строку меню (на MacBook с вырезом — под вырез)
-        self.root.geometry(f"+{x}+{round(max(0.0, menu_bar)) + 6}")
+        return round(max(0.0, menu_bar)) + 6
+
+    def activate(self):
+        NSApplication.sharedApplication().activateIgnoringOtherApps_(True)  # фоновое приложение: окно иначе позади
+
+    def can_autostart(self):
+        return app_bundle() is not None  # из исходников автозапуск не настраиваем
+
+    def autostart(self):
+        return login_item_enabled()
+
+    def set_autostart(self, on):
+        set_login_item(on)
 
     def pin(self):
         super().pin()  # -topmost в Tk ставит уровень ниже строки меню, поэтому поднимаем окно сами
         for window in NSApplication.sharedApplication().windows():
-            if str(window.className()).startswith("TK"):
+            if str(window.className()).startswith("TK") and window.title() != island.SETTINGS_TITLE:
                 window.setLevel_(NSStatusWindowLevel)
                 window.setCollectionBehavior_(
                     NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary
@@ -503,6 +527,7 @@ class MenuBar:
         self.login = self.add(menu, "Start at Login", self.toggle_login)
         self.login.setState_(1 if login_item_enabled() else 0)
         self.login.setEnabled_(app_bundle() is not None)  # из исходников автозапуск не настраиваем
+        self.add(menu, "Settings…", ui.open_settings)
         self.add(menu, "Setup Help…", self.help)
         menu.addItem_(NSMenuItem.separatorItem())
         self.add(menu, "Quit Music Island", ui.root.destroy)
@@ -522,6 +547,7 @@ class MenuBar:
         label = f"{artist} — {title}" if artist and title else title or "No track playing"
         self.now.setTitle_(label[:80])
         self.item.button().setTitle_("♫" if self.player.playing else "♪")
+        self.login.setState_(1 if login_item_enabled() else 0)  # могли переключить в окне настроек
         self.ui.root.after(1000, self.refresh)
 
     def show_island(self):
@@ -561,7 +587,8 @@ def handler_for(player):
                 msg = json.loads(self.rfile.read(size))
             except ValueError:
                 return self.send_error(400)
-            body = json.dumps({"commands": player.receive(msg.get("tab"), msg.get("state"))}).encode()
+            state = msg.get("state") if island.SETTINGS["src_browsers"] else None  # Firefox-расширение — тоже браузер
+            body = json.dumps({"commands": player.receive(msg.get("tab"), state)}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))

@@ -1,7 +1,7 @@
 # Островок как на iPhone: музыка (обложка, трек, кнопки, текст из lrclib.net или Genius) и уведомления Windows.
 # Видео (YouTube и т.п.) не показывает: у них прямоугольная обложка, у музыки — квадратная.
 # На паузе через 10 с сворачивается в таблетку (клик — развернуть и нажать ▶).
-# Запуск: двойной клик (pythonw, без консоли). Выход: правый клик по островку или MusicIsland.exe в диспетчере задач.
+# Запуск: двойной клик (pythonw, без консоли). Правый клик по островку — меню: «Настройки…» и «Выход».
 # Стрелка внизу — свернуть в таблетку, клик по таблетке — развернуть. ✕ — спрятать совсем до следующего трека.
 # Клик по уведомлению — скрыть его.
 # Полоска под названием — перемотка. Текст отстаёт: клик по строке (следующая строка — сейчас) или колесо мыши (±0.5 с).
@@ -24,15 +24,14 @@ if WINDOWS:  # что играет, уведомления — системны�
     from winrt.windows.ui.notifications import KnownNotificationBindings, NotificationKinds
     from winrt.windows.ui.notifications.management import UserNotificationListener, UserNotificationListenerAccessStatus
 
-BG, KEY = "#1c1c1e", "#010203"  # KEY = цвет, который Windows делает прозрачным (скруглённые углы)
-BG_RGB, WHITE, GRAY = (0x1C, 0x1C, 0x1E), (255, 255, 255), (154, 154, 159)
+KEY = "#010203"  # цвет, который Windows делает прозрачным (скруглённые углы)
 W, TOP, RADIUS = 400, 68, 22         # развёрнутый островок
 BAR_Y, LYR_Y = TOP - 1, TOP + 9      # полоска перемотки и строка текста
 MIN_SEEK = 100_000  # 0.01 с в тиках: перемотку ровно на 0:00 браузер молча игнорирует
 SMALL_W, SMALL_H = 130, 34           # из такой «таблетки» он вырастает и в неё же сворачивается
 OX = 30 if WINDOWS else 0            # на Mac окно по ширине островка: края обрезает само окно
 WIN_W, WIN_H = W + 2 * OX, 240       # окно с запасом под отскок пружины; прозрачная часть пропускает клики
-COLLAPSE_AFTER_PAUSE, NOTE_SECONDS = 10, 5  # на паузе через 10 с островок сворачивается в таблетку
+NOTE_SECONDS = 5
 # база уведомлений Windows: её журнал меняется при каждом новом уведомлении — смотреть на него почти бесплатно
 WPN_WAL = os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db-wal")
 if WINDOWS:
@@ -44,6 +43,121 @@ else:  # \uFE0E — значок как символ, а не цветной э�
 BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 STAMP = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
 WORD_STAMP = re.compile(r"<\d+:\d+(?:\.\d+)?>")  # пословные метки расширенного LRC: убираем, слова считаем сами
+
+# Настройки: JSON-файл, его правит окно «Настройки…» (правый клик по островку)
+SETTINGS_PATH = (os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "Music Island", "settings.json")
+                 if WINDOWS else os.path.expanduser("~/Library/Application Support/Music Island/settings.json"))
+SETTINGS_TITLE = "Music Island — настройки"
+DEFAULTS = dict(theme="dark", accent="cover", style="floating", position="center", scale=1.0, lyrics=True,
+                lyrics_size=12, collapse_after=10, notifications=True,
+                src_browsers=True, src_apps=True, src_nowplaying=True)
+CHOICES = dict(theme=("dark", "light"), style=("floating", "attached"), position=("left", "center", "right"),
+               scale=(0.85, 1.0, 1.2))
+RANGES = dict(lyrics_size=(9, 20), collapse_after=(3, 600))
+HEX = re.compile(r"#[0-9a-fA-F]{6}")
+
+
+def clean_settings(raw):
+    """Только известные ключи нужного типа и в допустимых пределах: файл могли поправить руками."""
+    out = dict(DEFAULTS)
+    for key, default in DEFAULTS.items():
+        value = raw.get(key) if isinstance(raw, dict) else None
+        if isinstance(default, bool):
+            ok = isinstance(value, bool)
+        elif isinstance(default, (int, float)):
+            lo, hi = RANGES.get(key, (-math.inf, math.inf))
+            ok = isinstance(value, (int, float)) and not isinstance(value, bool) and lo <= value <= hi
+        else:
+            ok = isinstance(value, str)
+        if ok and key in CHOICES:
+            ok = value in CHOICES[key]
+        if ok and key == "accent":
+            ok = value in ("cover", "white") or bool(HEX.fullmatch(value))
+        if ok:
+            out[key] = value if isinstance(default, bool) else type(default)(value)
+    return out
+
+
+def load_settings():
+    try:
+        with open(SETTINGS_PATH, encoding="utf-8") as f:
+            return clean_settings(json.load(f))
+    except (OSError, ValueError):  # файла ещё нет или он испорчен — настройки по умолчанию
+        return dict(DEFAULTS)
+
+
+def save_settings():
+    os.makedirs(os.path.dirname(SETTINGS_PATH), exist_ok=True)
+    tmp = SETTINGS_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(SETTINGS, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, SETTINGS_PATH)  # целиком или никак: файл не останется записанным наполовину
+
+
+SETTINGS = load_settings()
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"  # автозапуск Windows для текущего пользователя
+
+
+def launch_command():
+    """Чем Windows запустит островок при входе: собранный exe или pythonw с этим файлом."""
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}"'
+    pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    return f'"{pythonw}" "{os.path.abspath(__file__)}"'
+
+# Цвета темы: фон, текст, второстепенный текст, недоступная кнопка / дорожка перемотки.
+# WHITE — исторически «цвет текста»; в светлой теме он тёмный.
+PALETTES = {
+    "dark": ((0x1C, 0x1C, 0x1E), (255, 255, 255), (154, 154, 159), (70, 70, 74)),
+    "light": ((0xF2, 0xF2, 0xF7), (28, 28, 30), (110, 110, 115), (196, 196, 202)),
+}
+
+
+def set_palette(theme, black=False):
+    global BG, BG_RGB, WHITE, GRAY, DIM
+    BG_RGB, WHITE, GRAY, DIM = PALETTES[theme]
+    if black and theme == "dark":
+        BG_RGB = (0, 0, 0)  # островок у выреза камеры MacBook: чисто чёрный, сливается с вырезом
+    BG = "#%02x%02x%02x" % BG_RGB
+
+
+set_palette("dark")
+
+
+def accent_of(data):
+    """Самый насыщенный цвет обложки (как подсветка плеера на iPhone) или None, если обложка серая."""
+    try:
+        img = Image.open(io.BytesIO(data)).convert("RGB").resize((24, 24))
+    except (OSError, TypeError, ValueError):
+        return None
+    top = sorted(img.getdata(), key=lambda c: max(c) - min(c), reverse=True)[:30]
+    avg = tuple(round(sum(c[i] for c in top) / len(top)) for i in range(3))
+    return avg if max(avg) - min(avg) >= 40 else None
+
+
+def readable(rgb, light):
+    """Акцент, заметный на фоне: на тёмном фоне — не темнее 210, на светлом — не светлее 150."""
+    hi = max(rgb) or 1
+    k = (min(hi, 150) if light else max(hi, 210)) / hi
+    return tuple(min(255, round(c * k)) for c in rgb)
+
+
+def shape(kind, cx, cy, r):
+    """Кнопки на Mac фигурами (точки многоугольников): ▶ ⏸ ⏭ ⏮ как на iPhone. Чёткие и на Retina."""
+    if kind == "play":
+        return [(cx - 0.75 * r, cy - r, cx + r, cy, cx - 0.75 * r, cy + r)]
+    if kind == "pause":
+        return [(x - 0.28 * r, cy - r, x + 0.28 * r, cy - r, x + 0.28 * r, cy + r, x - 0.28 * r, cy + r)
+                for x in (cx - 0.5 * r, cx + 0.5 * r)]
+    sign = 1 if kind == "next" else -1  # два треугольника: вправо — следующий, влево — предыдущий
+    return [(cx + sign * (dx - r), cy - 0.75 * r, cx + sign * dx, cy, cx + sign * (dx - r), cy + 0.75 * r)
+            for dx in (0, r)]
+
+
+def round_rect(x0, y0, x1, y1, r):
+    """Точки скруглённого прямоугольника для create_polygon(smooth=True): векторный фон, чёткий на Retina."""
+    return (x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1,
+            x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0)
 
 
 def parse_lrc(text):
@@ -307,6 +421,8 @@ class Player:
             for n in current:
                 if n.id not in seen:
                     seen.add(n.id)
+                    if not SETTINGS["notifications"]:  # выключены в настройках: только помечаем как виденные
+                        continue
                     try:
                         self.notes.append(await read_note(n))
                     except OSError:  # приложение закрыло уведомление, пока читали
@@ -470,11 +586,15 @@ class Island:
         self.note, self.note_until, self.version, self.line, self.lyr_a, self.lyr_dy = None, 0, -1, None, 1.0, 0.0
         self.collapsed, self.pause_open = False, False  # pause_open: развернули таблетку на паузе
         self.hidden_track = None  # ✕: этот трек не показываем совсем — до следующего
+        self.settings_win, self.accent, self.pad, self.btn_roles = None, WHITE, 0, None
+        self.scale = SETTINGS["scale"]  # размер меняется только после перезапуска
+        set_palette(SETTINGS["theme"], self.black())
         self.root = root = tk.Tk()
+        root.title("Music Island")
         if not WINDOWS:
             root.tk.call("tk", "scaling", 96 / 72)  # те же размеры шрифтов, что на Windows
-        self.s = root.winfo_fpixels("1i") / 96 if WINDOWS else 1.0
-        px = self.px
+        self.s = (root.winfo_fpixels("1i") / 96 if WINDOWS else 1.0) * self.scale
+        px, pt = self.px, self.pt
         self.size, self.vel, self.drawn, self.painted = [px(SMALL_W), px(SMALL_H)], [0.0, 0.0], None, None
         root.overrideredirect(True)
         if WINDOWS:
@@ -482,80 +602,266 @@ class Island:
         else:  # на Mac у окна настоящая прозрачность
             root.attributes("-topmost", True, "-transparent", True, "-alpha", 0.0)
             root.config(bg="systemTransparent")
-        root.geometry(f"{px(WIN_W)}x{px(WIN_H)}+{(root.winfo_screenwidth() - px(WIN_W)) // 2}+{px(8)}")
         root.withdraw()
         self.c = c = tk.Canvas(root, bg=KEY if WINDOWS else "systemTransparent", highlightthickness=0,
                                width=px(WIN_W), height=px(WIN_H))
         c.pack()
+        self.place()
 
-        self.f_title = tkfont.Font(size=10, **SEMIBOLD)
-        self.f_small = tkfont.Font(size=9, **REGULAR)
-        self.colors = {}
+        if WINDOWS:
+            regular, semibold = REGULAR, SEMIBOLD
+        else:  # системный шрифт Mac (SF), как у остального интерфейса
+            family = tkfont.nametofont("TkDefaultFont").actual("family")
+            regular, semibold = dict(family=family), dict(family=family, weight="bold")
+        self.f_title = tkfont.Font(size=pt(10), **semibold)
+        self.f_small = tkfont.Font(size=pt(9), **regular)
+        # цвет элемента задаётся ролью (fg, gray, dim, accent): смена темы просто перекрашивает всё по ролям
+        self.colors, self.plain = {}, []  # plain — залитые цветом фона: их перекрашиваем при смене темы
 
-        def text(x, y, rgb, tag, **kw):
+        def text(x, y, role, tag, **kw):
             item = c.create_text(px(OX + x), px(y), fill=BG, tags=tag, state="hidden", **kw)
-            self.colors[item] = rgb
+            self.colors[item] = role
             return item
 
-        self.bg = c.create_image(0, 0, anchor="nw")
+        if WINDOWS:
+            self.bg = c.create_image(0, 0, anchor="nw")
+        else:  # фон фигурой, а не картинкой: картинки Tk на Retina размыты
+            self.bg = c.create_polygon(0, 0, 0, 0, 0, 0, smooth=True, fill=BG, outline="")
         # музыка
         self.cov = c.create_image(px(OX + 12), px(12), anchor="nw", tags="music", state="hidden")
-        self.ttl = text(66, 14, WHITE, "music", anchor="nw", font=self.f_title)
-        self.art = text(66, 35, GRAY, "music", anchor="nw", font=self.f_small)
-        buttons = []
+        self.ttl = text(66, 14, "fg", "music", anchor="nw", font=self.f_title)
+        self.art = text(66, 35, "gray", "music", anchor="nw", font=self.f_small)
+        self.buttons = {}
         for x, glyph, cmd, size in ((W - 96, PREV, "prev", 13), (W - 60, PAUSE, "toggle", 17), (W - 24, NEXT, "next", 13)):
-            buttons.append(text(x, 34, WHITE, "music", text=glyph, font=(ICONS, size)))
-            c.tag_bind(buttons[-1], "<Button-1>", lambda e, n=cmd: self.p.command(n))
-        self.prev, self.play, self.next = buttons
-        self.f_lyr = tkfont.Font(size=12, **SEMIBOLD)
+            tag = "b_" + cmd
+            if WINDOWS:
+                items = [text(x, 34, "fg", ("music", tag), text=glyph, font=(ICONS, pt(size)))]
+            else:  # символы ⏮⏸⏭ в шрифтах Mac разные и мелкие — рисуем фигурами
+                hit = c.create_rectangle(px(OX + x - 14), px(34 - 14), px(OX + x + 14), px(34 + 14), fill=BG, width=0,
+                                         tags=("music", tag), state="hidden")  # зона клика больше самой фигуры
+                self.plain.append(hit)
+                items = []
+                for kind in (("play", "pause") if cmd == "toggle" else (cmd,)):
+                    for points in shape(kind, px(OX + x), px(34), px(size * 0.5)):
+                        items.append(c.create_polygon(*points, fill=BG, outline="", tags=("music", tag, "g_" + kind),
+                                                      state="hidden"))
+                        self.colors[items[-1]] = "fg"
+            self.buttons[cmd] = items
+            c.tag_bind(tag, "<Button-1>", lambda e, n=cmd: self.p.command(n))
+        self.f_lyr = tkfont.Font(size=pt(SETTINGS["lyrics_size"]), **semibold)
         self.words, self.line_key, self.lyr_state, self.lyr_h, self.pos = [], None, None, 0, 0.0
         self.glyph, self.alpha_set, self.singing, self.row_w, self.overflow, self.scroll = None, None, False, 0, 0, 0.0
         self.scrolling, self.old_words, self.placed = False, [], (0, 0)
         # маски по бокам строки текста: цвет фона внутри островка и прозрачный снаружи — так длинная строка обрезается
         self.masks = [(c.create_rectangle(0, 0, 0, 0, fill=color, width=0, tags="mask", state="hidden"), px(x0), px(x1))
                       for x0, x1, color in ((0, OX, KEY), (OX, OX + 16, BG), (OX + W - 16, OX + W, BG), (OX + W, WIN_W, KEY))]
+        self.plain += [self.masks[1][0], self.masks[2][0]]
         self.masked, self.mask_y = False, None
         # полоска перемотки: •────●────•  (клик — перейти, тянуть — ползунок за мышью)
         self.bar_x0, self.bar_x1, self.drag, self.bar_at = px(OX + 16), px(OX + W - 16), None, None
         hit = c.create_rectangle(self.bar_x0 - px(6), px(BAR_Y - 7), self.bar_x1 + px(6), px(BAR_Y + 7),
                                  fill=BG, width=0, tags="music", state="hidden")  # невидимая зона, чтобы легко попасть
+        self.plain.append(hit)
         self.bar_bg = c.create_line(self.bar_x0, px(BAR_Y), self.bar_x1, px(BAR_Y), width=px(3), capstyle="round",
                                     fill=BG, tags="music", state="hidden")
         self.bar_fg = c.create_line(self.bar_x0, px(BAR_Y), self.bar_x0, px(BAR_Y), width=px(3), capstyle="round",
                                     fill=BG, tags="music", state="hidden")
         self.knob = c.create_oval(0, 0, 0, 0, width=0, fill=BG, tags="music", state="hidden")
-        self.colors.update({self.bar_bg: (70, 70, 74), self.bar_fg: WHITE, self.knob: WHITE})
+        self.colors.update({self.bar_bg: "dim", self.bar_fg: "accent", self.knob: "accent"})
         for item in (hit, self.bar_bg, self.bar_fg, self.knob):
             c.tag_bind(item, "<Button-1>", self.drag_bar)
             c.tag_bind(item, "<B1-Motion>", self.drag_bar)
             c.tag_bind(item, "<ButtonRelease-1>", self.drop_bar)
-        self.hide = text(W / 2, 0, GRAY, "music", text=CHEVRON, font=(ICONS, 9))
+        self.hide = text(W / 2, 0, "gray", "music", text=CHEVRON, font=(ICONS, pt(9)))
         c.tag_bind(self.hide, "<Button-1>", lambda e: setattr(self, "collapsed", True))
         # свёрнутый: маленькая таблетка, клик — развернуть
         self.eq = [c.create_line(0, 0, 0, 0, width=px(3), capstyle="round", fill=BG, tags="mini", state="hidden")
-                   for _ in range(7)]  # белые полоски, «играют» под громкость звука
-        self.colors.update({bar: WHITE for bar in self.eq})
+                   for _ in range(7)]  # полоски цвета обложки, «играют» под громкость звука
+        self.colors.update({bar: "accent" for bar in self.eq})
         self.meter, self.level = None, 0.0
         c.tag_bind(self.bg, "<Button-1>", lambda e: self.expand() if self.mode == "mini" else None)
         c.tag_bind("mini", "<Button-1>", lambda e: None if "x" in c.gettags("current") else self.expand())
         # ✕ — спрятать совсем, чтобы не перекрывал, например, вкладки браузера; вернётся со следующим треком
-        self.close = text(W - 22, 0, GRAY, "music", text=CLOSE, font=(ICONS, 8))
-        mini_close = text(W / 2 + 50, SMALL_H / 2, GRAY, ("mini", "x"), text=CLOSE, font=(ICONS, 8))
+        self.close = text(W - 22, 0, "gray", "music", text=CLOSE, font=(ICONS, pt(8)))
+        mini_close = text(W / 2 + 50, SMALL_H / 2, "gray", ("mini", "x"), text=CLOSE, font=(ICONS, pt(8)))
         for item in (self.close, mini_close):
             c.tag_bind(item, "<Button-1>", lambda e: setattr(self, "hidden_track", (self.p.title, self.p.artist)))
         # уведомление
         self.icon = c.create_image(px(OX + 12), px(14), anchor="nw", tags="note", state="hidden")
-        self.n_app = text(66, 10, GRAY, "note", anchor="nw", font=self.f_small)
-        self.n_title = text(66, 28, WHITE, "note", anchor="nw", font=self.f_title)
-        self.n_body = text(66, 49, GRAY, "note", anchor="nw", width=px(W - 80), font=self.f_small)
+        self.n_app = text(66, 10, "gray", "note", anchor="nw", font=self.f_small)
+        self.n_title = text(66, 28, "fg", "note", anchor="nw", font=self.f_title)
+        self.n_body = text(66, 49, "gray", "note", anchor="nw", width=px(W - 80), font=self.f_small)
         self.cov_src, self.icon_src, self.imgs = None, None, {}
         c.tag_bind("note", "<Button-1>", lambda e: setattr(self, "note_until", 0))
+        self.menu = tk.Menu(root, tearoff=0)
+        self.menu.add_command(label="Настройки…", command=self.open_settings)
+        self.menu.add_separator()
+        self.menu.add_command(label="Выход", command=root.destroy)
         for button in ("<Button-3>",) if WINDOWS else ("<Button-2>", "<Button-3>"):  # правый клик на Mac — Button-2
-            c.bind(button, lambda e: root.destroy())
+            c.bind(button, lambda e: self.menu.tk_popup(e.x_root, e.y_root))
         # текст отстаёт/спешит: клик по строке — «следующая строка поётся сейчас», колесо — сдвиг на ±0.5 с
         c.tag_bind("lw", "<Button-1>", lambda e: self.p.shift_lyrics())
         c.bind("<MouseWheel>", lambda e: self.p.shift_lyrics(-0.5 if e.delta > 0 else 0.5) if self.mode == "music" else None)
         self.frame()
+
+    def pt(self, v):
+        return max(1, round(v * self.scale))
+
+    def rgb(self, role):
+        return {"fg": WHITE, "gray": GRAY, "dim": DIM, "accent": self.accent}[role]
+
+    # то, что на Mac переопределяет island_mac.py
+    def black(self):  # чёрный фон, чтобы слиться с вырезом камеры
+        return False
+
+    def notch(self):  # высота выреза камеры: прилегающий островок начинается под ним
+        return 0
+
+    def top_margin(self):  # отступ плавающего островка от верха экрана
+        return self.px(8)
+
+    def activate(self):  # вывести окно настроек на передний план
+        pass
+
+    def can_autostart(self):
+        return True
+
+    def autostart(self):
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+                winreg.QueryValueEx(key, "MusicIsland")
+            return True
+        except OSError:
+            return False
+
+    def set_autostart(self, on):
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            if on:
+                winreg.SetValueEx(key, "MusicIsland", 0, winreg.REG_SZ, launch_command())
+            else:
+                try:
+                    winreg.DeleteValue(key, "MusicIsland")
+                except FileNotFoundError:
+                    pass
+
+    def place(self):
+        """Окно по настройкам: слева / по центру / справа; плавающий или прилегающий к верху экрана."""
+        px, sw = self.px, self.root.winfo_screenwidth()
+        attached = SETTINGS["style"] == "attached"
+        self.pad = self.notch() if attached else 0
+        x = {"left": px(16 - OX), "right": sw - px(WIN_W) - px(16 - OX)}.get(SETTINGS["position"], (sw - px(WIN_W)) // 2)
+        self.root.geometry(f"{px(WIN_W)}x{px(WIN_H)}+{x}+{0 if attached else self.top_margin()}")
+        # содержимое сдвигаем под вырез прокруткой холста — координаты элементов не меняются
+        self.c.configure(scrollregion=(0, -self.pad, px(WIN_W), px(WIN_H) - self.pad))
+        self.c.yview_moveto(0)
+        self.drawn = None
+
+    def apply_settings(self):
+        set_palette(SETTINGS["theme"], self.black())
+        for item in self.plain:
+            self.c.itemconfig(item, fill=BG)
+        self.f_lyr.configure(size=self.pt(SETTINGS["lyrics_size"]))
+        self.line_key = None  # перестроить строку текста
+        self.version = -1     # перерисовать обложку (её углы — цвета фона) и пересчитать акцент
+        self.painted = self.drawn = None
+        self.place()
+
+    def open_settings(self):
+        if self.settings_win is not None and self.settings_win.winfo_exists():
+            self.settings_win.deiconify()
+            self.settings_win.lift()
+            self.activate()
+            return
+        from tkinter import colorchooser, ttk
+        win = self.settings_win = tk.Toplevel(self.root)
+        win.title(SETTINGS_TITLE)
+        win.resizable(False, False)
+        win.attributes("-topmost", True)
+        frame = ttk.Frame(win, padding=16)
+        frame.pack(fill="both", expand=True)
+        rows = iter(range(100))
+
+        def bind(key):
+            default = DEFAULTS[key]
+            kind = (tk.BooleanVar if isinstance(default, bool) else tk.DoubleVar if isinstance(default, float)
+                    else tk.IntVar if isinstance(default, int) else tk.StringVar)
+            var = kind(win, value=SETTINGS[key])
+
+            def store(*_):
+                try:
+                    value = var.get()
+                except tk.TclError:  # в поле числа пока стёрли цифры
+                    return
+                if clean_settings({**SETTINGS, key: value})[key] != value:  # вне допустимых значений
+                    return
+                SETTINGS[key] = value
+                try:
+                    save_settings()
+                except OSError:  # не смогли записать — настройки всё равно действуют до выхода
+                    pass
+                self.apply_settings()
+            var.trace_add("write", store)
+            return var
+
+        def label(text):
+            row = next(rows)
+            ttk.Label(frame, text=text).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=4)
+            box = ttk.Frame(frame)
+            box.grid(row=row, column=1, sticky="w", pady=4)
+            return box
+
+        def radios(text, key, options):
+            box, var = label(text), bind(key)
+            for value, caption in options:
+                ttk.Radiobutton(box, text=caption, value=value, variable=var).pack(side="left", padx=(0, 10))
+            return box, var
+
+        def check(text, key):
+            ttk.Checkbutton(label(""), text=text, variable=bind(key)).pack(side="left")
+
+        def spin(text, key, suffix):
+            box = label(text)
+            lo, hi = RANGES[key]
+            ttk.Spinbox(box, from_=lo, to=hi, width=5, textvariable=bind(key)).pack(side="left")
+            ttk.Label(box, text=suffix).pack(side="left", padx=(6, 0))
+
+        radios("Тема", "theme", (("dark", "Тёмная"), ("light", "Светлая")))
+        box, accent = radios("Цвет", "accent", (("cover", "Из обложки"), ("white", "Без цвета")))
+
+        def pick():
+            chosen = colorchooser.askcolor(parent=win, title="Цвет островка")[1]
+            if chosen:
+                accent.set(chosen.lower())
+        ttk.Button(box, text="Свой цвет…", command=pick).pack(side="left")
+        radios("Вид", "style", (("floating", "Плавающий"), ("attached", "У верхнего края")))
+        radios("Положение", "position", (("left", "Слева"), ("center", "По центру"), ("right", "Справа")))
+        radios("Размер", "scale", ((0.85, "Маленький"), (1.0, "Обычный"), (1.2, "Большой")))
+        ttk.Label(frame, text="Размер меняется после перезапуска", foreground="gray").grid(
+            row=next(rows), column=1, sticky="w")
+        check("Показывать текст песен", "lyrics")
+        spin("Шрифт текста", "lyrics_size", "pt")
+        spin("Сворачивать на паузе через", "collapse_after", "с")
+        if WINDOWS:
+            check("Показывать уведомления Windows", "notifications")
+        else:
+            check("Браузеры (Safari, Chrome, Brave, Edge, Firefox)", "src_browsers")
+            check("Spotify и «Музыка»", "src_apps")
+            check("Другие плееры (Яндекс Музыка и др.)", "src_nowplaying")
+        auto = tk.BooleanVar(win, value=self.autostart())
+
+        def toggle_auto(*_):
+            try:
+                self.set_autostart(auto.get())
+            except OSError:
+                auto.set(self.autostart())
+        auto.trace_add("write", toggle_auto)
+        start = ttk.Checkbutton(label(""), text="Запускать вместе с системой", variable=auto)
+        start.pack(side="left")
+        if not self.can_autostart():
+            start.state(["disabled"])
+        self.activate()
 
     def px(self, v):
         return round(v * self.s)
@@ -572,11 +878,14 @@ class Island:
         music = bool(p.title) and p.is_music and (p.title, p.artist) != self.hidden_track
         if p.playing:
             self.pause_open = False
-        paused_long = not p.playing and now - p.paused_at >= COLLAPSE_AFTER_PAUSE and not self.pause_open
+        paused_long = not p.playing and now - p.paused_at >= SETTINGS["collapse_after"] and not self.pause_open
         want = "note" if self.note else ("mini" if self.collapsed or paused_long else "music") if music else None
-        dim = (70, 70, 74)  # плеер не даёт переключать треки
-        if (self.colors[self.prev], self.colors[self.next]) != tuple(WHITE if ok else dim for ok in p.can):
-            self.colors[self.prev], self.colors[self.next] = (WHITE if ok else dim for ok in p.can)
+        roles = tuple("fg" if ok else "dim" for ok in p.can)  # dim — плеер не даёт переключать треки
+        if roles != self.btn_roles:
+            self.btn_roles = roles
+            for cmd, role in zip(("prev", "next"), roles):
+                for item in self.buttons[cmd]:
+                    self.colors[item] = role
             self.painted = None
 
         if p.version != self.version:
@@ -585,11 +894,12 @@ class Island:
             c.itemconfig(self.ttl, text=fit(p.title, self.f_title, width))
             c.itemconfig(self.art, text=fit(p.artist, self.f_small, width))
             self.cov_src, self.painted = rounded(p.cover, self.px(44), self.px(9)), None
+            self.accent = self.pick_accent()
         if self.glyph != (glyph := PAUSE if p.playing else PLAY):  # трогаем Tk только при изменениях
             self.glyph = glyph
-            c.itemconfig(self.play, text=glyph)
+            self.show_glyph()
         self.pos = p.position()
-        self.lyr_state = st = lyric_state(p.lyrics, self.pos)
+        self.lyr_state = st = lyric_state(p.lyrics if SETTINGS["lyrics"] else [], self.pos)
         key = (id(p.lyrics), st[0]) if st else None
         if key != self.line_key:
             self.line_key, self.lyr_a, self.lyr_dy = key, 0.0, 10.0
@@ -610,6 +920,7 @@ class Island:
                         pass
                 for tag in ("music", "note", "mini"):
                     c.itemconfig(tag, state="normal" if tag == want else "hidden")
+                self.show_glyph()  # на Mac из пары ▶/⏸ видна только одна фигура
         target = self.target()
         for i in (0, 1):  # пружина с лёгким отскоком
             self.vel[i] = (self.vel[i] + (target[i] - self.size[i]) * 0.16) * 0.68
@@ -643,6 +954,23 @@ class Island:
     def pin(self):
         """Поверх остальных окон. На Mac island_mac.py ещё поднимает окно над строкой меню и полноэкранными приложениями."""
         self.root.attributes("-topmost", True)
+
+    def show_glyph(self):
+        if self.glyph is None:
+            return
+        if WINDOWS:
+            self.c.itemconfig(self.buttons["toggle"][0], text=self.glyph)
+        elif self.mode == "music":
+            self.c.itemconfig("g_play", state="hidden" if self.glyph == PAUSE else "normal")
+            self.c.itemconfig("g_pause", state="normal" if self.glyph == PAUSE else "hidden")
+
+    def pick_accent(self):
+        """Цвет полоски перемотки и эквалайзера: из обложки, без цвета или выбранный в настройках."""
+        choice = SETTINGS["accent"]
+        if choice.startswith("#"):
+            return tuple(int(choice[i:i + 2], 16) for i in (1, 3, 5))
+        rgb = accent_of(self.p.cover) if choice == "cover" else None
+        return readable(rgb, SETTINGS["theme"] == "light") if rgb else WHITE
 
     def target(self):
         px = self.px
@@ -714,11 +1042,20 @@ class Island:
         w, h = (max(1, min(round(v), m)) for v, m in zip(self.size, (px(WIN_W), px(WIN_H))))
         if (w, h) != self.drawn:
             self.drawn = (w, h)
-            img = Image.new("RGB", (px(WIN_W), px(WIN_H)), KEY) if WINDOWS else Image.new("RGBA", (px(WIN_W), px(WIN_H)))
-            x0 = (px(WIN_W) - w) // 2
-            ImageDraw.Draw(img).rounded_rectangle((x0, 0, x0 + w - 1, h - 1), min(px(RADIUS), h // 2), fill=BG)
-            self.bg_img = ImageTk.PhotoImage(img)
-            c.itemconfig(self.bg, image=self.bg_img)
+            x0, r = (px(WIN_W) - w) // 2, min(px(RADIUS), h // 2)
+            attached = SETTINGS["style"] == "attached"  # у верхнего края: верхние углы прямые
+            if WINDOWS:
+                img = Image.new("RGB", (px(WIN_W), px(WIN_H)), KEY)
+                draw = ImageDraw.Draw(img)
+                draw.rounded_rectangle((x0, 0, x0 + w - 1, h - 1), r, fill=BG)
+                if attached:
+                    draw.rectangle((x0, 0, x0 + w - 1, r), fill=BG)
+                self.bg_img = ImageTk.PhotoImage(img)
+                c.itemconfig(self.bg, image=self.bg_img)
+            else:  # под вырезом фон уходит выше края окна (-pad), сам вырез закрывает эту часть
+                top = -self.pad - r if attached else 0
+                c.coords(self.bg, *round_rect(x0, top, x0 + w, h, r))
+                c.itemconfig(self.bg, fill=BG)
             c.coords(self.hide, px(OX + W / 2), h - px(9))
             c.coords(self.close, px(OX + W - 22), h - px(9))
         self.singing = self.scrolling = False
@@ -795,7 +1132,7 @@ class Island:
         self.painted = state
         for item in c.find_withtag(self.mode or "none"):
             if item in self.colors:
-                c.itemconfig(item, fill=mix(self.colors[item], self.alpha * 1))
+                c.itemconfig(item, fill=mix(self.rgb(self.colors[item]), self.alpha))
         src, item = {"music": (self.cov_src, self.cov), "note": (self.icon_src, self.icon)}.get(self.mode, (None, None))
         if src:
             self.imgs[item] = ImageTk.PhotoImage(Image.blend(Image.new("RGB", src.size, BG), src, self.alpha))

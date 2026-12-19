@@ -52,6 +52,23 @@ assert m[0][0] == 0.2 and m[2][0] == 10.0 and m[4][0] == 18.0 and m[-1] == (22.0
 assert patch_with_genius(synced, []) == synced and patch_with_genius(synced[2:4], genius) == synced[2:4]
 print("ok")
 
+# настройки: чужие ключи, неверные типы и значения вне пределов — отбрасываются
+from island import DEFAULTS, accent_of, clean_settings, readable, shape
+import io as _io
+from PIL import Image as _Image
+cs = clean_settings({"theme": "light", "scale": 1.2, "lyrics_size": 99, "lyrics": "yes", "accent": "#FF375F",
+                     "position": "top", "evil": 1, "collapse_after": 30})
+assert (cs["theme"], cs["scale"], cs["accent"], cs["collapse_after"]) == ("light", 1.2, "#FF375F", 30), cs
+assert (cs["lyrics_size"], cs["lyrics"], cs["position"]) == (12, True, "center") and "evil" not in cs, cs
+assert clean_settings("мусор") == DEFAULTS and clean_settings({"accent": "red"})["accent"] == "cover"
+assert clean_settings({"lyrics_size": True})["lyrics_size"] == 12  # bool — не число
+# акцент из обложки: красная — красный, серая — нет акцента
+png = lambda color: (lambda b: (_Image.new("RGB", (60, 60), color).save(b, "PNG"), b.getvalue())[1])(_io.BytesIO())
+assert accent_of(png((200, 30, 40))) == (200, 30, 40), accent_of(png((200, 30, 40)))
+assert accent_of(png((128, 128, 128))) is None and accent_of(None) is None
+assert max(readable((100, 20, 20), light=False)) == 210 and max(readable((250, 200, 200), light=True)) == 150
+assert len(shape("pause", 0, 0, 10)) == 2 and len(shape("next", 0, 0, 10)) == 2 and len(shape("play", 0, 0, 10)) == 1
+
 import sys
 if sys.platform == "darwin":  # Mac: разбор ответов Spotify/«Музыки» и системного Now Playing
     mac = importlib.machinery.SourceFileLoader(
