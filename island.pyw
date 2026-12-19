@@ -624,7 +624,7 @@ class Island:
         if show and not self.shown:
             self.shown = True
             self.root.deiconify()
-            self.root.attributes("-topmost", True)
+            self.pin()
         elif not show and self.shown and self.win_a == 0:
             self.shown = False
             self.root.withdraw()
@@ -639,6 +639,10 @@ class Island:
                 or self.scrolling)
         playing_fps = 50 if self.mode == "mini" else 33  # эквалайзеру хватает 20 кадров/с
         self.root.after(250 if not self.shown else 16 if busy else playing_fps if self.singing else 100, self.frame)
+
+    def pin(self):
+        """Поверх остальных окон. На Mac island_mac.py ещё поднимает окно над строкой меню и полноэкранными приложениями."""
+        self.root.attributes("-topmost", True)
 
     def target(self):
         px = self.px

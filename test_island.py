@@ -51,3 +51,17 @@ assert [l for _, l in m] == ["Этот dick этот dick", "Dab что это",
 assert m[0][0] == 0.2 and m[2][0] == 10.0 and m[4][0] == 18.0 and m[-1] == (22.0, "")  # тайминги отрезков сохранены
 assert patch_with_genius(synced, []) == synced and patch_with_genius(synced[2:4], genius) == synced[2:4]
 print("ok")
+
+import sys
+if sys.platform == "darwin":  # Mac: разбор ответов Spotify/«Музыки» и системного Now Playing
+    mac = importlib.machinery.SourceFileLoader(
+        "island_mac", os.path.join(os.path.dirname(os.path.abspath(__file__)), "macos", "island_mac.py")).load_module()
+    st = mac.parse_app_state("Song\tArtist\tAlbum\t215,5\t12,25\tplaying\thttps://i.scdn.co/x\n")
+    assert (st["duration"], st["position"], st["playing"], st["artwork"]) == (215.5, 12.25, True, "https://i.scdn.co/x"), st
+    assert mac.parse_app_state("Song\tArtist\tAlbum\t1.0E+4\t0\tpaused")["duration"] == 10000.0
+    assert mac.parse_app_state("") is None and mac.parse_app_state("\t\t\t\t\t") is None
+    np = mac.now_playing_state({"title": "T", "playing": True, "elapsedTimeMicros": 10_000_000,
+                                "timestampEpochMicros": 100_000_000, "durationMicros": 200_000_000,
+                                "supportedCommands": [{"id": 4, "enabled": True}, {"id": 5, "enabled": False}]}, 102.0)
+    assert (np["position"], np["duration"], np["canNext"], np["canPrev"]) == (12.0, 200.0, True, False), np
+    assert mac.now_playing_state({"title": "T", "mediaType": "MRMediaRemoteMediaTypeVideo"}, 0) is None
