@@ -95,6 +95,29 @@ def save_settings():
 
 
 SETTINGS = load_settings()
+OFFSETS_PATH = os.path.join(os.path.dirname(SETTINGS_PATH), "lyrics_offsets.json")
+
+
+def load_offsets():
+    """Сдвиг текста по трекам («артист — название» → секунды), заданный кликом по строке или колесом мыши."""
+    try:
+        with open(OFFSETS_PATH, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return {k: float(v) for k, v in raw.items() if isinstance(raw, dict) and isinstance(k, str)
+            and isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 600}
+
+
+def save_offsets():
+    os.makedirs(os.path.dirname(OFFSETS_PATH), exist_ok=True)
+    tmp = OFFSETS_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(OFFSETS, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, OFFSETS_PATH)
+
+
+OFFSETS = load_offsets()
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"  # автозапуск Windows для текущего пользователя
 
 
@@ -212,9 +235,20 @@ def lrclib(ep, params, duration):
     return parse_lrc(best["syncedLyrics"])
 
 
+# одинаково выглядящие буквы: плеер может прислать «4К» (русская К), а в базе текстов — «4K» (латинская)
+CYR, LAT = "АВЕКМНОРСТХаеорсух", "ABEKMHOPCTXaeopcyx"
+TO_LAT, TO_CYR = str.maketrans(CYR, LAT), str.maketrans(LAT, CYR)
+
+
+def lookalikes(text):
+    """Сам текст и его варианты, где похожие буквы заменены на латинские / на русские (без повторов)."""
+    return list(dict.fromkeys((text, text.translate(TO_LAT), text.translate(TO_CYR))))
+
+
 def fetch_lyrics(title, artist, album, duration):
     reqs = [("get", dict(track_name=title, artist_name=artist, album_name=album, duration=round(duration)))] if duration else []
     reqs += [("search", dict(track_name=title, artist_name=artist)), ("search", dict(q=f"{artist} {title}"))]
+    reqs += [("search", dict(track_name=title, artist_name=a)) for a in lookalikes(artist)[1:]]
     futures = [POOL.submit(lrclib, ep, params, duration) for ep, params in reqs]
     return next((r for r in (f.result() for f in futures) if r), [])  # первый по точности, но ждём параллельно
 
@@ -484,6 +518,15 @@ class Player:
                 return
             seconds = pos - nxt
         self.lyrics = [(t + seconds, line) for t, line in self.lyrics]
+        # запоминаем: в следующий раз этот трек начнётся уже с подогнанным текстом
+        track = f"{self.artist} — {self.title}"
+        OFFSETS[track] = round(OFFSETS.get(track, 0.0) + seconds, 2)
+        if not OFFSETS[track]:
+            del OFFSETS[track]
+        try:
+            save_offsets()
+        except OSError:
+            pass
 
     def seek(self, seconds):
         if self.session and self.can_seek:
@@ -513,6 +556,8 @@ class Player:
         self._show_lyrics(key, lyrics)
 
     def _show_lyrics(self, key, lyrics):
+        offset = OFFSETS.get(f"{key[1]} — {key[0]}", 0.0)
+        lyrics = [(t + offset, line) for t, line in lyrics] if offset else lyrics
         if key == (self.title, self.artist) and lyrics != self.lyrics:
             self.lyrics = lyrics
             self.version += 1

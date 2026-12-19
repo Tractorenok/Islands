@@ -37,11 +37,21 @@ assert word_progress(["аб", "вг"], 0, 0.4, 0.39)[1] > 0.9         # коро
 import time
 from island import Player
 pl = Player.__new__(Player)  # без потоков: проверяем только подгонку текста
+import island, tempfile
+island.OFFSETS_PATH = os.path.join(tempfile.mkdtemp(), "lyrics_offsets.json")  # не трогаем настоящий файл
+pl.title, pl.artist, pl.version = "Контрольный", "4K", 0
 pl.lyrics, pl.playing, pl.anchor = [(10.0, "a"), (20.0, "b"), (30.0, "c")], False, (14.0, time.monotonic())
 pl.shift_lyrics()                     # на 14 с жмём «следующая строка — сейчас»
 assert [t for t, _ in pl.lyrics] == [4.0, 14.0, 24.0], pl.lyrics
 pl.shift_lyrics(0.5)
 assert [t for t, _ in pl.lyrics] == [4.5, 14.5, 24.5]
+# сдвиг запомнен и применяется к этому треку при следующей загрузке текста
+assert island.load_offsets() == {"4K — Контрольный": -5.5}, island.load_offsets()
+pl.lyrics = []
+pl._show_lyrics(("Контрольный", "4K"), [(10.0, "a")])
+assert pl.lyrics == [(4.5, "a")], pl.lyrics
+pl.shift_lyrics(5.5)                  # вернули как было — запись удаляется
+assert island.load_offsets() == {} and pl.lyrics == [(10.0, "a")]
 synced = [(0.2, "Чтобы ты хоть что-то из себя"), (5.0, "Как бы тебе не кажется"), (10.0, "Low Kick на суку фрик мясник"),
           (14.0, "Засунь все цифры себе"), (18.0, "Ты тупой социализируйся"), (22.0, "")]
 genius = ["Этот dick этот dick", "Dab что это", "Лоу-кик на суку, фрик-мясник", "Засунь все цифры себе", "Этот dick снова"]
@@ -53,6 +63,8 @@ assert patch_with_genius(synced, []) == synced and patch_with_genius(synced[2:4]
 print("ok")
 
 # настройки: чужие ключи, неверные типы и значения вне пределов — отбрасываются
+from island import lookalikes
+assert lookalikes("4К") == ["4К", "4K"] and lookalikes("Баста") == ["Баста", "Бacтa"] and lookalikes("xyz")[0] == "xyz"
 from island import DEFAULTS, accent_of, clean_settings, readable, shape
 import io as _io
 from PIL import Image as _Image
